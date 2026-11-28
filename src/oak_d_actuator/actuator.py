@@ -7,26 +7,30 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
+import threading
 from typing import Any, Optional
 
 from oak_d_actuator.camera import Camera
 from oak_d_actuator.perception import find_red_blob, find_bowl_top
 
+try:
+    from robot_md_gateway.actuator import ActuatorOutcome as _BaseActuatorOutcome
+except ImportError:  # pragma: no cover — fallback when gateway is not installed
+    @dataclass
+    class _BaseActuatorOutcome:  # type: ignore[no-redef]
+        success: bool
+        outcome_kind: str  # "executed" | "error"
+        telemetry: dict = field(default_factory=dict)
+        error_message: Optional[str] = None
+        telemetry_path: Optional[Path] = None
+
 
 @dataclass
-class ActuatorOutcome:
-    """Same fields as ``robot_md_gateway.actuator.ActuatorOutcome``.
-
-    Kept local so a camera package does not pull in the gateway, but the
-    gateway reads these attributes by name (outcome_kind, error_message,
-    telemetry_path), so the shape must match it field for field.
+class ActuatorOutcome(_BaseActuatorOutcome):
+    """ActuatorOutcome inheriting from ``robot_md_gateway.actuator.ActuatorOutcome``
+    when the gateway is installed so ``isinstance`` checks pass, falling back to
+    an identical local dataclass when imported standalone.
     """
-
-    success: bool
-    outcome_kind: str  # "executed" | "error"
-    telemetry: dict = field(default_factory=dict)
-    error_message: Optional[str] = None
-    telemetry_path: Optional[Path] = None
 
     @property
     def error(self) -> Optional[str]:
@@ -73,11 +77,34 @@ class OakDActuator:
 
     def __init__(self, camera: Optional[Camera] = None) -> None:
         self._camera = camera
+        self._owns_camera = camera is None
+        self._lock = threading.Lock()
 
     def _ensure_camera(self) -> Camera:
         if self._camera is None:
             self._camera = Camera()
+            self._owns_camera = True
         return self._camera
+
+    def _drop_owned_camera(self) -> None:
+        """Release and forget a lazily opened camera after a device error so
+        the next invoke can re-open cleanly after a USB replug."""
+        if self._owns_camera and self._camera is not None:
+            cam, self._camera = self._camera, None
+            try:
+                cam.release()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        """Release the underlying camera handle. Idempotent."""
+        with self._lock:
+            cam, self._camera = self._camera, None
+            if cam is not None:
+                try:
+                    cam.release()
+                except Exception:
+                    pass
 
     def execute(
         self,
@@ -87,36 +114,45 @@ class OakDActuator:
         tier: str,
         config: dict,
     ) -> ActuatorOutcome:
-        """The gateway's Actuator Protocol call (robot-md-gateway#28).
-
-        This used to take ``(tool_name, tool_args)``, which the gateway never
-        passes, so every invoke against oak-d failed with a TypeError before
-        reaching the camera. Every capability here is a read, so ``tier`` and
-        ``manifest_path`` need no checks of their own.
-        """
-        return self._dispatch(envelope.get("tool_name"), envelope.get("tool_args") or {})
+        """The gateway's Actuator Protocol call (robot-md-gateway#28)."""
+        tool_name = (envelope or {}).get("tool_name")
+        tool_args = (envelope or {}).get("tool_args")
+        if tool_args is None:
+            tool_args = {}
+        if not isinstance(tool_args, dict):
+            return _fail(f"tool_args must be a dict, got {type(tool_args).__name__}")
+        return self._dispatch(tool_name, tool_args)
 
     def _dispatch(self, tool_name: Optional[str], tool_args: dict[str, Any]) -> ActuatorOutcome:
         if tool_name == "read_rgb":
-            try:
-                rgb = self._ensure_camera().read_rgb()
-            except Exception as exc:
-                return _fail(f"read_rgb_error: {exc!r}")
+            with self._lock:
+                try:
+                    rgb = self._ensure_camera().read_rgb()
+                except Exception as exc:
+                    self._drop_owned_camera()
+                    return _fail(f"read_rgb_error: {exc!r}")
             return _ok({"shape": list(rgb.shape), "dtype": str(rgb.dtype)})
         if tool_name == "read_depth":
-            try:
-                depth = self._ensure_camera().read_depth()
-            except Exception as exc:
-                return _fail(f"read_depth_error: {exc!r}")
+            with self._lock:
+                try:
+                    depth = self._ensure_camera().read_depth()
+                except Exception as exc:
+                    self._drop_owned_camera()
+                    return _fail(f"read_depth_error: {exc!r}")
             return _ok({"shape": list(depth.shape), "dtype": str(depth.dtype)})
         if tool_name == "perceive":
             query = tool_args.get("query")
             if query not in _PERCEIVE_FNS:
                 return _fail(f"unknown query: {query!r}")
+            with self._lock:
+                try:
+                    cam = self._ensure_camera()
+                    rgb = cam.read_rgb()
+                    depth = cam.read_depth()
+                except Exception as exc:
+                    self._drop_owned_camera()
+                    return _fail(f"perception_error: {exc!r}")
             try:
-                cam = self._ensure_camera()
-                rgb = cam.read_rgb()
-                depth = cam.read_depth()
                 # Re-resolve through module so monkeypatching in tests works.
                 from oak_d_actuator import actuator as _self_mod
                 fn = {"red_blob": _self_mod.find_red_blob, "bowl_top": _self_mod.find_bowl_top}[query]

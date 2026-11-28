@@ -58,6 +58,11 @@ def find_red_blob(rgb: np.ndarray, depth: np.ndarray) -> BlobResult:
         "hsv_high_2": list(RED_HSV_HIGH_2),
         "min_area_px": RED_MIN_AREA_PX,
     }
+    if rgb.shape[:2] != depth.shape[:2]:
+        raise ValueError(
+            f"rgb shape {rgb.shape[:2]} does not match depth shape {depth.shape[:2]}; "
+            "align StereoDepth to CAM_A before calling find_red_blob"
+        )
     hsv = cv2.cvtColor(rgb, cv2.COLOR_BGR2HSV)
     mask1 = cv2.inRange(hsv, np.array(RED_HSV_LOW_1), np.array(RED_HSV_HIGH_1))
     mask2 = cv2.inRange(hsv, np.array(RED_HSV_LOW_2), np.array(RED_HSV_HIGH_2))

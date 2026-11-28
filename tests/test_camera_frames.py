@@ -67,3 +67,27 @@ def test_camera_release_is_idempotent():
         cam = Camera()
         cam.release()
         cam.release()  # idempotent — no exception
+
+
+def test_camera_aligns_stereo_depth_to_cam_a_and_matches_rgb_size():
+    fake_dai = _make_fake_dai()
+    stereo_node = MagicMock()
+    rgb_node = MagicMock()
+    mono_node = MagicMock()
+    xout_node = MagicMock()
+
+    def _create(node_cls):
+        if node_cls is fake_dai.node.StereoDepth:
+            return stereo_node
+        if node_cls is fake_dai.node.ColorCamera:
+            return rgb_node
+        if node_cls is fake_dai.node.MonoCamera:
+            return mono_node
+        return xout_node
+
+    fake_dai.Pipeline.return_value.create.side_effect = _create
+    with patch.dict("sys.modules", {"depthai": fake_dai}):
+        Camera(rgb_width=1280, rgb_height=720)
+
+    stereo_node.setDepthAlign.assert_called_once_with(fake_dai.CameraBoardSocket.CAM_A)
+    stereo_node.setOutputSize.assert_called_once_with(1280, 720)
