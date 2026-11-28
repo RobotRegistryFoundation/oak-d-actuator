@@ -28,6 +28,10 @@ class Camera:
         mono_l = pipeline.create(dai.node.MonoCamera)
         mono_r = pipeline.create(dai.node.MonoCamera)
         depth = pipeline.create(dai.node.StereoDepth)
+        # Align StereoDepth to the RGB camera (CAM_A) and match RGB dimensions so
+        # per-pixel RGB masks index directly into depth without parallax or IndexError.
+        depth.setDepthAlign(dai.CameraBoardSocket.CAM_A)
+        depth.setOutputSize(rgb_width, rgb_height)
         mono_l.out.link(depth.left)
         mono_r.out.link(depth.right)
         xout_depth = pipeline.create(dai.node.XLinkOut)

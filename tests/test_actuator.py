@@ -216,3 +216,32 @@ def test_a_gateway_with_this_camera_beside_an_arm_can_be_armed():
     assert beat.status_code == 200, beat.text
     assert cleared.status_code == 200, cleared.text
     assert cleared.json()["state"] == "ready"
+
+
+def test_outcome_is_instance_of_gateway_actuator_outcome():
+    gw = pytest.importorskip("robot_md_gateway.actuator")
+    from oak_d_actuator.actuator import OakDActuator
+
+    a = OakDActuator(camera=MagicMock())
+    out = a.execute(**_inv("nope", {}))
+    assert isinstance(out, gw.ActuatorOutcome)
+    assert out.error == out.error_message
+
+
+def test_close_releases_camera_and_is_idempotent():
+    from oak_d_actuator.actuator import OakDActuator
+
+    cam = MagicMock()
+    a = OakDActuator(camera=cam)
+    a.close()
+    a.close()
+    cam.release.assert_called_once()
+
+
+def test_find_red_blob_rejects_mismatched_rgb_depth_shapes():
+    from oak_d_actuator.perception import find_red_blob
+
+    rgb = np.zeros((720, 1280, 3), dtype=np.uint8)
+    depth = np.zeros((400, 640), dtype=np.uint16)
+    with pytest.raises(ValueError, match="does not match depth shape"):
+        find_red_blob(rgb, depth)
